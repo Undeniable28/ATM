@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tusok Tusok Saga</title>
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #333;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-family: 'Courier New', Courier, monospace;
+        }
+
+        #game-container {
+            position: relative;
+            width: 100vw;
+            height: 56.25vw; /* 16:9 aspect ratio */
+            max-height: 100vh;
+            max-width: 177.78vh; /* 16:9 aspect ratio */
+            background-color: #000;
+            box-shadow: 0 0 20px rgba(0,0,0,0.5);
+        }
+
+        canvas {
+            width: 100%;
+            height: 100%;
+            display: block;
+            image-rendering: pixelated;
+        }
+
+        #ui-overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            color: white;
+            text-shadow: 2px 2px 0 #000;
+        }
+    </style>
+</head>
+<body>
+    <div id="game-container">
+        <canvas id="gameCanvas"></canvas>
+        <div id="ui-overlay"></div>
+    </div>
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const uiOverlay = document.getElementById('ui-overlay');
+
+        // Asset Loading Placeholders
+        const assets = {
+            cart: new Image(),
+            wok: new Image(),
+            kikiam: new Image(),
+            fishball: new Image(),
+            kwekkwek: new Image(),
+            squidball: new Image(),
+            npc1: new Image(),
+            npc2: new Image(),
+            npc3: new Image()
+        };
+        // assets.cart.src = 'path/to/cart.png';
+        // assets.wok.src = 'path/to/wok.png';
+        // ... load other assets here
+
+        // Constants
+        const WIDTH = 640;
+        const HEIGHT = 360;
+        canvas.width = WIDTH;
+        canvas.height = HEIGHT;
+
+        const FOOD_TYPES = {
+            KIKIAM: { name: 'Kikiam', color: '#d2691e', cookTime: 3000, shape: 'oval' },
+            FISHBALL: { name: 'Fishball', color: '#f5f5dc', cookTime: 2000, shape: 'circle' },
+            KWEK_KWEK: { name: 'Kwek-kwek', color: '#ff8c00', cookTime: 4000, shape: 'circle' },
+            SQUIDBALL: { name: 'Squidball', color: '#fffaf0', cookTime: 2500, shape: 'circle' }
+        };
+
+        const STATE = {
+            MENU: 'MENU',
+            PLAYING: 'PLAYING',
+            GAME_OVER: 'GAME_OVER'
+        };
+
+        // Game State Variables
+        let currentState = STATE.MENU;
+        let score = 0;
+        let strikes = 0;
+        const MAX_STRIKES = 3;
+        let customers = [];
+        let foodInWok = [];
+        let rawFoodBins = [];
+        let heldItem = null;
+        let lastTime = 0;
+
+        // Initialize Raw Food Bins
+        const binWidth = 60;
+        const binHeight = 40;
+        const binY = HEIGHT - binHeight - 10;
+        Object.keys(FOOD_TYPES).forEach((type, index) => {
+            rawFoodBins.push({
+                type: type,
+                x: 20 + index * (binWidth + 10),
+                y: binY,
+                w: binWidth,
+                h: binHeight
+            });
+        });
+
+        // Event Listeners
+        canvas.addEventListener('mousedown', handleMouseDown);
+        canvas.addEventListener('mousemove', handleMouseMove);
+        canvas.addEventListener('mouseup', handleMouseUp);
+
+        function handleMouseDown(e) {
+            const rect = canvas.getBoundingClientRect();
+            const scaleX = WIDTH / rect.width;
+            const scaleY = HEIGHT / rect.height;
+            const mouseX = (e.clientX - rect.left) * scaleX;
+            const mouseY = (e.clientY - rect.top) * scaleY;
+
+            if (currentState === STATE.MENU) {
+                startGame();
+                return;
+            }
+
+            if (currentState === STATE.GAME_OVER) {
+                resetGame();
+                return;
+            }
+
+            // Check if clicking on raw food bins
+            rawFoodBins.forEach(bin => {
+                if (mouseX >= bin.x && mouseX <= bin.x + bin.w &&
+                    mouseY >= bin.y && mouseY <= bin.y + bin.h) {
+                    // Start dragging a new raw item
+                    heldItem = {
+                        type: bin.type,
+                        x: mouseX,
+                        y: mouseY,
+                        status: 'raw',
+                        startTime: 0
+                    };
+                }
+            });
+
+            // Check if clicking on cooked food in wok
+            for (let i = foodInWok.length - 1; i >= 0; i--) {
+                const food = foodInWok[i];
+                const dx = mouseX - food.x;
+                const dy = mouseY - food.y;
+                const dist = Math.sqrt(dx * dx + dy * dy);
+                if (dist < 15 && food.status === 'cooked') {
+                    heldItem = foodInWok.splice(i, 1)[0];
+                    heldItem.status = 'picked';
+                    break;
+                }
+            }
+        }
+
+        function handleMouseMove(e) {
+            if (!heldItem) return;
+            const rect = canvas.getBoundingClientRect();
+            const scaleX = WIDTH / rect.width;
+            const scaleY = HEIGHT / rect.height;
+            heldItem.x = (e.clientX - rect.left) * scaleX;
+            heldItem.y = (e.clientY - rect.top) * scaleY;
+        }
+
+        function handleMouseUp(e) {
+            if (!heldItem) return;
+
+            const wokX = WIDTH / 2;
+            const wokY = HEIGHT / 2 + 50;
+            const wokRadius = 100;
+
+            const dx = heldItem.x - wokX;
+            const dy = heldItem.y - wokY;
+            const dist = Math.sqrt(dx * dx + dy * dy);
+
+            if (heldItem.status === 'raw') {
+                if (dist < wokRadius) {
+                    heldItem.status = 'cooking';
+                    heldItem.startTime = Date.now();
+                    // Randomize position in wok
+                    const angle = Math.random() * Math.PI * 2;
+                    const r = Math.random() * (wokRadius - 20);
+                    heldItem.x = wokX + Math.cos(angle) * r;
+                    heldItem.y = wokY + Math.sin(angle) * r;
+                    foodInWok.push(heldItem);
+                }
+            } else if (heldItem.status === 'picked') {
+                // Check if dropped near a customer
+                let served = false;
+                for (let customer of customers) {
+                    const cDx = heldItem.x - customer.x;
+                    const cDy = heldItem.y - (customer.y + 100); // Near where cup would be
+                    const cDist = Math.sqrt(cDx * cDx + cDy * cDy);
+
+                    if (cDist < 60) {
+                        customer.receiveItem(heldItem.type);
+                        served = true;
+                        break;
+                    }
+                }
+
+                if (!served) {
+                    // If not served, it just disappears (as if dropped)
+                }
+            }
+
+            heldItem = null;
+        }
+
+        function startGame() {
+            currentState = STATE.PLAYING;
+            score = 0;
+            strikes = 0;
+            customers = [];
+            foodInWok = [];
+            spawnCustomer();
+        }
+
+        function resetGame() {
+            currentState = STATE.MENU;
+        }
+
+        function spawnCustomer() {
+            if (currentState !== STATE.PLAYING) return;
+            customers.push(new Customer());
+            setTimeout(spawnCustomer, 5000 + Math.random() * 5000);
+        }
+
+        class Customer {
+            constructor() {
+                this.x = Math.random() * (WIDTH - 150) + 75;
+                this.y = 140; // Adjusted to avoid Title Sign overlap
+                this.order = [];
+                this.originalOrder = [];
+                this.generateOrder();
+                this.waitTime = 25000 + Math.random() * 10000; // 25-35 seconds
+                this.startTime = Date.now();
+                this.isDone = false;
+                this.npcType = Math.floor(Math.random() * 3); // Different NPC looks
+            }
+
+            generateOrder() {
+                const count = Math.floor(Math.random() * 3) + 1;
+                const types = Object.keys(FOOD_TYPES);
+                for (let i = 0; i < count; i++) {
+                    const type = types[Math.floor(Math.random() * types.length)];
+                    this.order.push(type);
+                    this.originalOrder.push(type);
+                }
+            }
+
+            receiveItem(type) {
+                const index = this.order.indexOf(type);
+                if (index > -1) {
+                    this.order.splice(index, 1);
+                    score += 20;
+                    if (this.order.length === 0) {
+                        this.finish(true);
+                    }
+                    return true;
+                } else {
+                    strikes++;
+                    checkGameOver();
+                    return false;
+                }
+            }
+
+            finish(success) {
+                if (success) {
+                    score += 100;
+                }
+                this.isDone = true;
+            }
+
+            update() {
+                if (this.isDone) return;
+                if (Date.now() - this.startTime > this.waitTime) {
+                    strikes++;
+                    this.finish(false);
+                    checkGameOver();
+                }
+            }
+        }
+
+        function checkGameOver() {
+            if (strikes >= MAX_STRIKES) {
+                currentState = STATE.GAME_OVER;
+            }
+        }
+
+        function update(deltaTime) {
+            if (currentState !== STATE.PLAYING) return;
+
+            // Update food in wok
+            foodInWok.forEach(food => {
+                if (food.status === 'cooking') {
+                    if (Date.now() - food.startTime > FOOD_TYPES[food.type].cookTime) {
+                        food.status = 'cooked';
+                    }
+                }
+            });
+
+            // Update customers
+            for (let i = customers.length - 1; i >= 0; i--) {
+                customers[i].update();
+                if (customers[i].isDone) {
+                    customers.splice(i, 1);
+                }
+            }
+        }
+
+        function draw() {
+            ctx.clearRect(0, 0, WIDTH, HEIGHT);
+
+            if (currentState === STATE.MENU) {
+                drawMenu();
+            } else if (currentState === STATE.PLAYING) {
+                drawGame();
+            } else if (currentState === STATE.GAME_OVER) {
+                drawGameOver();
+            }
+
+            requestAnimationFrame(drawLoop);
+        }
+
+        function drawLoop(time) {
+            const deltaTime = time - lastTime;
+            lastTime = time;
+            update(deltaTime);
+            draw();
+        }
+
+        function drawMenu() {
+            // Background for menu
+            ctx.fillStyle = '#263238';
+            ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+            // Title Sign
+            ctx.fillStyle = '#795548';
+            ctx.fillRect(WIDTH / 2 - 150, 50, 300, 80);
+            ctx.strokeStyle = '#3e2723';
+            ctx.lineWidth = 4;
+            ctx.strokeRect(WIDTH / 2 - 150, 50, 300, 80);
+
+            ctx.fillStyle = 'white';
+            ctx.textAlign = 'center';
+            ctx.font = 'bold 30px "Courier New"';
+            ctx.fillText('TUSOK TUSOK SAGA', WIDTH / 2, 100);
+
+            ctx.font = '18px "Courier New"';
+            ctx.fillText('Drag raw food to the wok.', WIDTH / 2, HEIGHT / 2 + 20);
+            ctx.fillText('Wait for it to turn RED (cooked).', WIDTH / 2, HEIGHT / 2 + 45);
+            ctx.fillText('Use your stick to serve customers!', WIDTH / 2, HEIGHT / 2 + 70);
+
+            ctx.fillStyle = (Math.floor(Date.now() / 500) % 2 === 0) ? '#ffeb3b' : '#ffffff';
+            ctx.font = 'bold 24px "Courier New"';
+            ctx.fillText('CLICK TO START', WIDTH / 2, HEIGHT - 60);
+        }
+
+        function drawGameOver() {
+            ctx.fillStyle = 'white';
+            ctx.textAlign = 'center';
+            ctx.font = '30px Courier New';
+            ctx.fillText('GAME OVER', WIDTH / 2, HEIGHT / 2 - 20);
+            ctx.fillText(`Score: ${score}`, WIDTH / 2, HEIGHT / 2 + 20);
+            ctx.font = '20px Courier New';
+            ctx.fillText('Click to Restart', WIDTH / 2, HEIGHT / 2 + 60);
+        }
+
+        function drawGame() {
+            // Background (Street/Sidewalk)
+            ctx.fillStyle = '#555';
+            ctx.fillRect(0, 0, WIDTH, HEIGHT);
+            ctx.fillStyle = '#777';
+            ctx.fillRect(0, HEIGHT / 2, WIDTH, HEIGHT / 2);
+
+            // Draw Customers (In the background)
+            customers.forEach(customer => {
+                // NPC Body
+                ctx.fillStyle = ['#ff69b4', '#00ced1', '#32cd32'][customer.npcType];
+                ctx.fillRect(customer.x - 25, customer.y, 50, 80);
+                // Head
+                ctx.fillStyle = '#ffe4c4';
+                ctx.fillRect(customer.x - 20, customer.y - 40, 40, 40);
+
+                // Cup
+                ctx.fillStyle = '#f5f5f5';
+                ctx.beginPath();
+                ctx.moveTo(customer.x - 20, customer.y + 80);
+                ctx.lineTo(customer.x + 20, customer.y + 80);
+                ctx.lineTo(customer.x + 15, customer.y + 120);
+                ctx.lineTo(customer.x - 15, customer.y + 120);
+                ctx.closePath();
+                ctx.fill();
+
+                // Speech Bubble
+                ctx.fillStyle = 'white';
+                ctx.beginPath();
+                ctx.roundRect(customer.x + 30, customer.y - 60, 120, 60, 10);
+                ctx.fill();
+
+                ctx.fillStyle = 'black';
+                ctx.font = '12px "Courier New"';
+                ctx.textAlign = 'left';
+                let orderText = customer.order.length > 0 ? customer.order.join('\n') : "Thanks!";
+                const lines = orderText.split('\n');
+                lines.forEach((line, i) => {
+                    ctx.fillText(line, customer.x + 40, customer.y - 40 + (i * 15));
+                });
+
+                // Wait timer
+                const timeLeft = 1 - (Date.now() - customer.startTime) / customer.waitTime;
+                ctx.fillStyle = '#444';
+                ctx.fillRect(customer.x - 25, customer.y - 70, 50, 8);
+                ctx.fillStyle = timeLeft > 0.3 ? '#00ff00' : '#ff0000';
+                ctx.fillRect(customer.x - 25, customer.y - 70, 50 * timeLeft, 8);
+            });
+
+            // Draw Cart (Wooden texture feel) - foreground
+            ctx.fillStyle = '#5d4037';
+            ctx.fillRect(0, HEIGHT - 120, WIDTH, 120);
+            ctx.fillStyle = '#795548';
+            ctx.fillRect(0, HEIGHT - 120, WIDTH, 10); // Cart edge
+
+            // Draw Wok (Metal texture)
+            ctx.fillStyle = '#212121';
+            ctx.beginPath();
+            ctx.arc(WIDTH / 2, HEIGHT / 2 + 70, 110, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Hot Oil with bubbles
+            ctx.fillStyle = '#fbc02d';
+            ctx.beginPath();
+            ctx.arc(WIDTH / 2, HEIGHT / 2 + 70, 100, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Bubbles in oil
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
+            for (let i = 0; i < 5; i++) {
+                const bx = WIDTH / 2 - 50 + Math.sin(Date.now() / 200 + i) * 40;
+                const by = HEIGHT / 2 + 70 + Math.cos(Date.now() / 300 + i) * 40;
+                ctx.beginPath();
+                ctx.arc(bx, by, 3, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            // Draw Bins
+            rawFoodBins.forEach(bin => {
+                // Bin Shadow/Depth
+                ctx.fillStyle = '#3e2723';
+                ctx.fillRect(bin.x, bin.y, bin.w, bin.h);
+                ctx.fillStyle = '#4e342e';
+                ctx.fillRect(bin.x + 2, bin.y + 2, bin.w - 4, bin.h - 4);
+
+                // Content color
+                ctx.fillStyle = FOOD_TYPES[bin.type].color;
+                ctx.fillRect(bin.x + 8, bin.y + 8, bin.w - 16, bin.h - 16);
+
+                // Label
+                ctx.fillStyle = '#ffffff';
+                ctx.font = 'bold 9px "Courier New"';
+                ctx.textAlign = 'center';
+                ctx.fillText(FOOD_TYPES[bin.type].name, bin.x + bin.w / 2, bin.y + bin.h + 12);
+            });
+
+            // Draw Food in Wok
+            foodInWok.forEach(food => {
+                const foodType = FOOD_TYPES[food.type];
+                ctx.fillStyle = food.status === 'cooked' ? '#ff5722' : foodType.color;
+
+                if (foodType.shape === 'oval') {
+                    ctx.beginPath();
+                    ctx.ellipse(food.x, food.y, 15, 8, 0, 0, Math.PI * 2);
+                    ctx.fill();
+                } else {
+                    ctx.beginPath();
+                    ctx.arc(food.x, food.y, 10, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+
+                if (food.status === 'cooking') {
+                    const progress = (Date.now() - food.startTime) / foodType.cookTime;
+                    ctx.strokeStyle = '#fff';
+                    ctx.lineWidth = 2;
+                    ctx.beginPath();
+                    ctx.arc(food.x, food.y, 18, -Math.PI / 2, (-Math.PI / 2) + (Math.PI * 2 * progress));
+                    ctx.stroke();
+                    ctx.lineWidth = 1;
+                }
+            });
+
+            // Draw Held Item
+            if (heldItem) {
+                const foodType = FOOD_TYPES[heldItem.type];
+                ctx.fillStyle = heldItem.status === 'picked' ? '#ff5722' : foodType.color;
+
+                // Stick (Tusok)
+                ctx.strokeStyle = '#d7ccc8';
+                ctx.lineWidth = 4;
+                ctx.beginPath();
+                ctx.moveTo(heldItem.x, heldItem.y - 10);
+                ctx.lineTo(heldItem.x, heldItem.y + 60);
+                ctx.stroke();
+                ctx.lineWidth = 1;
+
+                if (foodType.shape === 'oval') {
+                    ctx.beginPath();
+                    ctx.ellipse(heldItem.x, heldItem.y, 15, 8, 0, 0, Math.PI * 2);
+                    ctx.fill();
+                } else {
+                    ctx.beginPath();
+                    ctx.arc(heldItem.x, heldItem.y, 10, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            }
+
+            // Draw UI
+            // Title Sign at Top Center
+            ctx.fillStyle = '#795548';
+            ctx.fillRect(WIDTH / 2 - 100, 5, 200, 40);
+            ctx.strokeStyle = '#3e2723';
+            ctx.lineWidth = 3;
+            ctx.strokeRect(WIDTH / 2 - 100, 5, 200, 40);
+            ctx.fillStyle = 'white';
+            ctx.textAlign = 'center';
+            ctx.font = 'bold 16px "Courier New"';
+            ctx.fillText('TUSOK TUSOK SAGA', WIDTH / 2, 30);
+
+            ctx.fillStyle = 'white';
+            ctx.textAlign = 'right';
+            ctx.font = 'bold 18px "Courier New"';
+            ctx.fillText(`Score: ${score}`, WIDTH - 10, 30);
+            ctx.textAlign = 'left';
+            ctx.fillText(`Strikes: ${strikes}/${MAX_STRIKES}`, 10, 30);
+        }
+
+        requestAnimationFrame(drawLoop);
+    </script>
+</body>
+</html>
